@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ClinicalLM - Patient Discharge Summaries</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+
+    <style>
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #a8a8a8; }
+        .markdown-body p { margin-bottom: 0.5rem; }
+        .markdown-body ul { list-style-type: disc; margin-left: 1.25rem; margin-bottom: 0.5rem; }
+        .markdown-body ol { list-style-type: decimal; margin-left: 1.25rem; margin-bottom: 0.5rem; }
+    </style>
+</head>
+<body class="h-screen w-screen bg-gray-50 flex flex-col overflow-hidden font-sans text-gray-800">
+
+    <header class="h-16 bg-white border-b border-gray-200 flex items-center justify-between px-6 shrink-0 shadow-sm z-10">
+        <div class="flex items-center gap-3">
+            <h1 class="text-xl font-bold text-teal-700 flex items-center gap-2"><i class="fas fa-notes-medical"></i> ClinicalLM</h1>
+        </div>
+        <div class="flex items-center gap-2 bg-gray-50 p-1 rounded-lg border border-gray-200">
+            <div id="api-status" class="w-2.5 h-2.5 rounded-full bg-red-500 ml-2"></div>
+            <input type="password" id="api-key-input" placeholder="Enter Gemini API Key..." class="bg-transparent border-none text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none w-48 px-2 py-1">
+            <button id="save-key-btn" class="bg-teal-600 hover:bg-teal-700 text-white text-xs px-3 py-1 rounded shadow-sm transition">Connect</button>
+        </div>
+    </header>
+
+    <main class="flex-1 flex overflow-hidden">
+        <section class="w-72 bg-gray-50 border-r border-gray-200 flex flex-col shrink-0">
+            <div class="p-4 border-b border-gray-200">
+                <h2 class="font-semibold text-gray-700 mb-4">Documents (<span id="doc-count">0</span>)</h2>
+                <label class="block w-full text-center bg-white border border-gray-300 hover:border-teal-500 py-3 rounded-lg cursor-pointer transition-all">
+                    <input type="file" id="file-upload" class="hidden" accept=".pdf" multiple>
+                    <i class="fas fa-upload text-teal-600 mb-1 block"></i>
+                    <span class="text-xs font-semibold text-gray-600">Upload PDFs</span>
+                </label>
+            </div>
+            <div id="document-list" class="flex-1 overflow-y-auto p-4 space-y-2"></div>
+        </section>
+
+        <section class="flex-1 flex flex-col bg-gray-100">
+            <div id="viewer-header" class="h-12 bg-white border-b border-gray-200 flex items-center justify-between px-4 shrink-0 shadow-sm hidden">
+                <h3 id="viewer-title" class="text-sm font-semibold text-gray-700 truncate max-w-xs">Document.pdf</h3>
+                <div class="flex items-center gap-2">
+                    <div id="view-toggles" class="hidden bg-gray-100 p-1 rounded-md flex items-center gap-1">
+                        <button id="btn-view-pdf" class="px-3 py-1 text-xs font-medium rounded bg-white text-gray-800 shadow-sm" onclick="switchView('pdf')">PDF</button>
+                        <button id="btn-view-plan" class="px-3 py-1 text-xs font-medium rounded text-gray-500 hover:text-gray-800" onclick="switchView('plan')">Care Plan</button>
+                    </div>
+                    <button id="generate-plan-btn" class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold py-1.5 px-3 rounded shadow-sm flex items-center gap-1 transition">
+                        <i class="fas fa-wand-magic-sparkles"></i> Generate Care Plan
+                    </button>
+                </div>
+            </div>
+            
+            <div class="flex-1 flex items-center justify-center overflow-hidden relative bg-gray-100">
+                <div id="viewer-empty" class="text-center text-gray-400">
+                    <i class="fas fa-file-invoice-medical text-4xl mb-2 block text-gray-300"></i>
+                    Select a document to view.
+                </div>
+                <div id="pdf-viewer-container" class="w-full h-full rounded shadow-inner border border-gray-200 bg-gray-200 hidden overflow-y-auto flex-col items-center p-4 gap-4 absolute inset-0 z-10"></div>
+                
+                <div id="careplan-container" class="hidden w-full h-full overflow-y-auto flex-col absolute inset-0 z-20 bg-gray-50">
+                    <div class="absolute top-4 left-6 z-50">
+                        <button onclick="switchView('pdf')" class="bg-white border border-gray-200 shadow-sm hover:shadow text-gray-700 hover:text-indigo-600 rounded-full px-4 py-1.5 flex items-center gap-2 transition-all text-xs font-bold">
+                            <i class="fas fa-arrow-left"></i> Back to PDF
+                        </button>
+                    </div>
+                    <div class="flex-1 p-8 pt-16">
+                        <div id="careplan-zoom-wrapper" class="max-w-4xl mx-auto space-y-6">
+                            <div id="careplan-grid" class="flex flex-col gap-6"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <aside class="w-96 bg-white border-l border-gray-200 flex flex-col shrink-0 shadow-[-4px_0_15px_-3px_rgba(0,0,0,0.05)]">
+            <div class="h-14 border-b border-gray-200 flex items-center px-4 shrink-0 bg-gray-50 font-semibold text-gray-800"><i class="fas fa-robot text-teal-600 mr-2"></i> ClinicalLM Assistant</div>
+            <div id="chat-container" class="flex-1 overflow-y-auto p-4 space-y-4 flex flex-col">
+                <div class="flex w-full justify-start">
+                    <div class="p-3 bg-gray-100 text-gray-800 rounded-2xl rounded-tl-none text-xs max-w-[85%] shadow-sm leading-relaxed">
+                        Hello! Paste your Gemini API Key at the top and upload your clinical discharge notes. Once loaded, you can ask me to define specialized jargon, calculate medication timelines, or explain follow-up summaries.
+                    </div>
+                </div>
+            </div>
+            <div class="p-4 border-t border-gray-200 bg-gray-50">
+                <textarea id="chat-input" rows="1" class="w-full border border-gray-300 rounded-xl py-2 px-3 text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none outline-none resize-none" placeholder="Ask about the documents..."></textarea>
+            </div>
+        </aside>
+    </main>
+
+    <script>
+        const pdfjsLib = window['pdfjs-dist/build/pdf'];
+
+        // Medical Glossary for Clickable Term Popups
+        const medicalGlossary = {
+            "cholelithiasis": "Gallstones presence in the gallbladder cavity.",
+            "cholecystitis": "Inflammation of the gallbladder wall, usually caused by gallstone blockages.",
+            "pod 7": "Post-Operative Day number 7 (Seven days completed following a surgical operation procedure).",
+            "nsaid": "Non-Steroidal Anti-Inflammatory Drug. Pain relievers that reduce structural body inflammation swelling.",
+            "histopathology": "The study of tissue samples under microscopes to study disease properties.",
+            "suture": "Surgical stitches used to secure and close lacerations or surgical skin entry sites.",
+            "opd": "Outpatient Department. The clinic area where patients receive care without being formally admitted into overnight hospital stays.",
+            "pantoprazole": "A proton pump inhibitor medication that reduces gastric acid production in the stomach.",
+            "amlodipine": "A calcium channel blocker medication used to manage high blood pressure and hypertension charts.",
+            "ondansetron": "An anti-emetic medication profile designed specifically to prevent nausea and vomiting reflexes.",
+            "paracetamol": "A standard analgesic medication used to safely lower fevers and reduce general pain markers."
+        };
+
+        async function patchWorkerSandbox() {
+            try {
+                const res = await fetch('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js');
+                const text = await res.text();
+                const blob = new Blob([text], { type: 'application/javascript' });
+                pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(blob);
+            } catch (err) {
+                if (pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+            }
+        }
+        patchWorkerSandbox();
+
+        let apiKey = "", documents = [], activeDocId = null;
+
+        function initializeApp() {
+            document.getElementById('save-key-btn').addEventListener('click', () => {
+                apiKey = document.getElementById('api-key-input').value.trim();
+                if (apiKey) {
+                    document.getElementById('api-status').classList.replace('bg-red-500', 'bg-green-500');
+                    appendChatMessage('model', 'API Key linked successfully. Please upload or select a clinical document to parse.');
+                }
+            });
+
+            document.getElementById('file-upload').addEventListener('change', async (e) => {
+                for (const file of e.target.files) {
+                    try {
+                        const text = await extractTextFromPDF(file);
+                        const doc = { id: Date.now().toString() + Math.random().toString(36).substr(2, 5), name: file.name, text, file, carePlan: null };
+                        documents.push(doc);
+                        renderDocumentList();
+                        if (!activeDocId) selectDocument(doc.id);
+                    } catch (err) {
+                        alert(`Error uploading/parsing ${file.name}: ` + err.message);
+                    }
+                }
+                e.target.value = ''; 
+            });
+
+            document.getElementById('generate-plan-btn').addEventListener('click', async () => {
+                if (!apiKey) {
+                    alert("Please insert your Gemini API Key in the header configuration block first.");
+                    return;
+                }
+                const doc = documents.find(d => d.id === activeDocId);
+                if (!doc) return;
+
+                // Schema modified to handle warning signs as an array natively
+                const systemPrompt = `Analyze the patient medical context and return a completely valid structured JSON matching this exact scheme without any markdown code block backticks or extra wrappers around it:
+                {
+                    "patientOverview": { "patientName": "", "age": "", "primaryDiagnosis": "", "secondaryConditions": "", "hospitalStayLength": "", "dischargeStatus": "" },
+                    "medicationPlan": [ { "name": "", "dosage": "", "frequency": "", "purpose": "", "instructions": "" } ],
+                    "followUpCare": { "appointmentWith": "", "timeline": "", "details": "" },
+                    "lifestyleRecommendations": "",
+                    "warningSigns": [ "Array of distinct warning strings or emergency triggers found" ],
+                    "patientEducation": ""
+                }`;
+                
+                try {
+                    document.getElementById('generate-plan-btn').innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i> Processing Care Data...';
+                    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+                        method: "POST", 
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            systemInstruction: { parts: [{ text: systemPrompt }] },
+                            contents: [{ role: "user", parts: [{ text: doc.text }] }],
+                            generationConfig: { responseMimeType: "application/json" }
+                        })
+                    });
+                    
+                    if (!res.ok) throw new Error(`HTTP Error Status: ${res.status}`);
+                    
+                    const data = await res.json();
+                    const jsonText = data.candidates[0].content.parts[0].text;
+                    doc.carePlan = JSON.parse(jsonText);
+                    
+                    document.getElementById('generate-plan-btn').innerHTML = '<i class="fas fa-wand-magic-sparkles"></i> Generate Care Plan';
+                    document.getElementById('generate-plan-btn').classList.add('hidden');
+                    document.getElementById('view-toggles').classList.remove('hidden');
+                    renderDocumentList();
+                    switchView('plan');
+                } catch(err) {
+                    alert("Failed to analyze data profiles cleanly: " + err.message);
+                    document.getElementById('generate-plan-btn').innerHTML = '<i class="fas fa-wand-magic-sparkles"></i> Generate Care Plan';
+                }
+            });
+
+            document.getElementById('chat-input').addEventListener('keydown', async (e) => {
+                if(e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    const text = e.target.value.trim();
+                    if(!text) return;
+
+                    e.target.value = '';
+                    appendChatMessage('user', text);
+
+                    if(!apiKey) {
+                        appendChatMessage('model', 'Error: Please append an API token configuration inside the top bar header.');
+                        return;
+                    }
+
+                    const activeDoc = documents.find(d => d.id === activeDocId);
+                    const contextPayload = activeDoc ? `[Patient Discharge Document Context: ${activeDoc.name}]\n${activeDoc.text}\n\nUser Question: ${text}` : text;
+
+                    try {
+                        appendChatMessage('model', '<i class="fas fa-circle-notch fa-spin"></i> Assistant is thinking...', true);
+                        const chatPayload = {
+                            contents: [{ role: "user", parts: [{ text: contextPayload }] }]
+                        };
+                        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(chatPayload)
+                        });
+                        
+                        if (!res.ok) throw new Error(`HTTP Error Status: ${res.status}`);
+                        
+                        const data = await res.json();
+                        removeTypingPlaceholder();
+                        appendChatMessage('model', data.candidates[0].content.parts[0].text);
+                    } catch(err) {
+                        removeTypingPlaceholder();
+                        appendChatMessage('model', `Failed to construct query output: ${err.message}`);
+                    }
+                }
+            });
+        }
+
+        function highlightMedicalTerms(text) {
+            if (!text) return "Not Specified";
+            let formattedText = text;
+            Object.keys(medicalGlossary).forEach(term => {
+                const matchTerm = term === 'pod 7' ? 'POD 7' : term;
+                const regex = new RegExp(`\\b(${matchTerm})\\b`, 'gi');
+                formattedText = formattedText.replace(regex, `<span class="bg-amber-100 text-amber-900 px-1 rounded cursor-pointer border-b border-amber-400 font-medium hover:bg-amber-200 transition" onclick="showTermDefinition('${term}', this)">$1</span>`);
+            });
+            return formattedText;
+        }
+
+        window.showTermDefinition = function(term, element) {
+            const description = medicalGlossary[term.toLowerCase()] || "Medical definition context available via clinical charts.";
+            const oldPopup = document.getElementById('active-term-popup');
+            if (oldPopup) oldPopup.remove();
+
+            const popup = document.createElement('div');
+            popup.id = 'active-term-popup';
+            popup.className = "absolute bg-slate-900 text-white text-xs p-3 rounded-lg shadow-xl z-50 max-w-xs border border-slate-700";
+            popup.innerHTML = `<strong>${term.toUpperCase()}:</strong> ${description}<div class="text-[10px] mt-1.5 text-slate-400 border-t border-slate-700 pt-1">Click anywhere to close</div>`;
+            
+            document.body.appendChild(popup);
+            const rect = element.getBoundingClientRect();
+            popup.style.top = `${rect.bottom + window.scrollY + 6}px`;
+            popup.style.left = `${rect.left + window.scrollX}px`;
+
+            setTimeout(() => {
+                document.addEventListener('click', function closePopup() {
+                    popup.remove();
+                    document.removeEventListener('click', closePopup);
+                });
+            }, 100);
+        };
+
+        function selectDocument(id) {
+            activeDocId = id;
+            const doc = documents.find(d => d.id === id);
+            if (!doc) return;
+
+            document.getElementById('viewer-header').classList.remove('hidden');
+            document.getElementById('viewer-empty').classList.add('hidden');
+            document.getElementById('viewer-title').innerText = doc.name;
+            renderDocumentList();
+
+            if (doc.carePlan) {
+                document.getElementById('view-toggles').classList.remove('hidden');
+                document.getElementById('generate-plan-btn').classList.add('hidden');
+                switchView('plan');
+            } else {
+                document.getElementById('view-toggles').classList.add('hidden');
+                document.getElementById('generate-plan-btn').classList.remove('hidden');
+                switchView('pdf');
+            }
+            renderPDF(doc.file);
+        }
+
+        function switchView(view) {
+            const pdfView = document.getElementById('pdf-viewer-container');
+            const planView = document.getElementById('careplan-container');
+            const btnPdf = document.getElementById('btn-view-pdf');
+            const btnPlan = document.getElementById('btn-view-plan');
+
+            if (view === 'pdf') {
+                pdfView.classList.remove('hidden');
+                planView.classList.add('hidden');
+                btnPdf.className = "px-3 py-1 text-xs font-medium rounded bg-white text-gray-800 shadow-sm";
+                btnPlan.className = "px-3 py-1 text-xs font-medium rounded text-gray-500 hover:text-gray-800";
+            } else {
+                pdfView.classList.add('hidden');
+                planView.classList.remove('hidden');
+                btnPlan.className = "px-3 py-1 text-xs font-medium rounded bg-white text-gray-800 shadow-sm";
+                btnPdf.className = "px-3 py-1 text-xs font-medium rounded text-gray-500 hover:text-gray-800";
+                const doc = documents.find(d => d.id === activeDocId);
+                if (doc && doc.carePlan) renderCarePlanDashboard(doc.carePlan);
+            }
+        }
+
+        async function extractTextFromPDF(file) {
+            const pdf = await pdfjsLib.getDocument(new Uint8Array(await file.arrayBuffer())).promise;
+            let text = "";
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                text += (await page.getTextContent()).items.map(it => it.str).join(" ") + "\n";
+            }
+            return text;
+        }
+
+        function renderDocumentList() {
+            const container = document.getElementById('document-list');
+            container.innerHTML = '';
+            document.getElementById('doc-count').innerText = documents.length;
+
+            documents.forEach(doc => {
+                const isSelected = doc.id === activeDocId;
+                const div = document.createElement('div');
+                div.className = `p-3 rounded-xl cursor-pointer transition flex items-center justify-between text-xs border ${
+                    isSelected ? 'bg-teal-50 text-teal-900 border-teal-200 font-medium' : 'bg-white text-gray-600 border-gray-100 hover:bg-gray-100'
+                }`;
+                div.innerHTML = `
+                    <div class="truncate flex items-center gap-2 flex-1">
+                        <i class="far fa-file-pdf text-base ${isSelected ? 'text-teal-600' : 'text-gray-400'}"></i>
+                        <span class="truncate block">${doc.name}</span>
+                    </div>
+                    ${doc.carePlan ? '<i class="fas fa-circle-check text-indigo-500 ml-2 text-sm"></i>' : ''}
+                `;
+                div.onclick = () => selectDocument(doc.id);
+                container.appendChild(div);
+            });
+        }
+
+        async function renderPDF(file) {
+            const container = document.getElementById('pdf-viewer-container');
+            container.innerHTML = '<div class="text-gray-500 text-xs my-8 animate-pulse"><i class="fas fa-circle-notch fa-spin mr-1"></i> Loading PDF documents...</div>';
+            try {
+                const pdf = await pdfjsLib.getDocument(new Uint8Array(await file.arrayBuffer())).promise;
+                container.innerHTML = ''; 
+                for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                    const page = await pdf.getPage(pageNum);
+                    const viewport = page.getViewport({ scale: 1.25 });
+                    const canvas = document.createElement('canvas');
+                    canvas.className = "bg-white p-4 shadow-sm border border-gray-200 rounded max-w-full my-2";
+                    canvas.height = viewport.height; canvas.width = viewport.width;
+                    container.appendChild(canvas);
+                    await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
+                }
+            } catch (err) { container.innerHTML = `<div class="p-4 text-red-500 text-xs font-semibold">Rendering Error: ${err.message}</div>`; }
+        }
+
+        function renderCarePlanDashboard(plan) {
+            const grid = document.getElementById('careplan-grid');
+            grid.innerHTML = '';
+
+            const makeCard = (title, icon, htmlContent) => `
+                <div class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+                    <div class="px-5 py-3 border-b border-gray-100 flex items-center gap-2 bg-gray-50/70">
+                        <i class="${icon} text-indigo-600 text-sm"></i>
+                        <h4 class="font-bold text-gray-700 text-xs uppercase tracking-wider">${title}</h4>
+                    </div>
+                    <div class="p-5 text-sm text-gray-600 leading-relaxed">${htmlContent}</div>
+                </div>`;
+
+            // 1. Patient Overview
+            const ov = plan.patientOverview || {};
+            const overviewHtml = `
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                    <div><span class="text-xs text-gray-400 block font-medium">Patient Name</span><span class="font-semibold text-gray-800">${ov.patientName || 'Not Stated'}</span></div>
+                    <div><span class="text-xs text-gray-400 block font-medium">Age</span><span class="font-semibold text-gray-800">${ov.age || 'Not Stated'}</span></div>
+                    <div><span class="text-xs text-gray-400 block font-medium">Hospital Stay Length</span><span class="font-semibold text-gray-800">${ov.hospitalStayLength || 'Not Stated'}</span></div>
+                    <div class="sm:col-span-3"><span class="text-xs text-gray-400 block font-medium">Primary Diagnosis</span><span class="font-semibold text-teal-700 text-base">${highlightMedicalTerms(ov.primaryDiagnosis)}</span></div>
+                    <div class="sm:col-span-3"><span class="text-xs text-gray-400 block font-medium">Secondary Conditions</span><span class="text-gray-700">${highlightMedicalTerms(ov.secondaryConditions)}</span></div>
+                    <div class="sm:col-span-3"><span class="text-xs text-gray-400 block font-medium">Discharge Status</span><span class="text-gray-700">${highlightMedicalTerms(ov.dischargeStatus)}</span></div>
+                </div>`;
+            grid.insertAdjacentHTML('beforeend', makeCard('1. Patient Overview', 'fas fa-user-injured', overviewHtml));
+
+            // 2. Medication Plan
+            if (plan.medicationPlan && plan.medicationPlan.length > 0) {
+                let medHtml = `
+                    <div class="overflow-x-auto border border-gray-100 rounded-lg">
+                        <table class="w-full text-left text-xs">
+                            <thead>
+                                <tr class="bg-gray-50 border-b border-gray-100 text-gray-500 uppercase"><th class="p-3">Agent</th><th class="p-3">Dosage / Freq</th><th class="p-3">Clinical Purpose</th><th class="p-3">Instructions</th></tr>
+                            </thead>
+                            <tbody class="divide-y divide-gray-50">`;
+                plan.medicationPlan.forEach(m => {
+                    medHtml += `<tr>
+                        <td class="p-3 font-semibold text-teal-700">${highlightMedicalTerms(m.name)}</td>
+                        <td class="p-3 text-gray-800"><strong>${m.dosage || ''}</strong> / ${m.frequency || ''}</td>
+                        <td class="p-3 text-gray-600">${highlightMedicalTerms(m.purpose)}</td>
+                        <td class="p-3 text-gray-500">${highlightMedicalTerms(m.instructions)}</td>
+                    </tr>`;
+                });
+                medHtml += `</tbody></table></div>`;
+                grid.insertAdjacentHTML('beforeend', makeCard('2. Medication Plan Management', 'fas fa-pills', medHtml));
+            }
+
+            // 3. Follow Up Care
+            const fUp = plan.followUpCare || {};
+            const followUpHtml = `
+                <div class="p-3 bg-indigo-50 border border-indigo-100 rounded-lg text-indigo-950">
+                    <div class="mb-1"><strong>Appointment With:</strong> ${highlightMedicalTerms(fUp.appointmentWith)}</div>
+                    <div class="mb-1"><strong>Timeline Window:</strong> ${highlightMedicalTerms(fUp.timeline)}</div>
+                    <div class="text-xs text-indigo-800 mt-2">${highlightMedicalTerms(fUp.details)}</div>
+                </div>`;
+            grid.insertAdjacentHTML('beforeend', makeCard('3. Follow-Up Continuum Care', 'fas fa-calendar-check', followUpHtml));
+
+            // 4. Lifestyle Recommendations
+            if (plan.lifestyleRecommendations) {
+                grid.insertAdjacentHTML('beforeend', makeCard('4. Dietetic & Lifestyle Protocols', 'fas fa-apple-whole', `<p class="whitespace-pre-line">${highlightMedicalTerms(plan.lifestyleRecommendations)}</p>`));
+            }
+
+            // 5. Warning Signs (RESTRUCTURED TO FORCE BULLET POINT ARRAYS)
+            if (plan.warningSigns) {
+                let warningHtml = '';
+                let items = [];
+                
+                if (Array.isArray(plan.warningSigns)) {
+                    items = plan.warningSigns;
+                    warningHtml = `<p class="mb-2 font-bold text-red-950">Report immediately / return to ER if you experience any of the following symptoms:</p>`;
+                } else if (typeof plan.warningSigns === 'string') {
+                    if (plan.warningSigns.includes(':')) {
+                        const parts = plan.warningSigns.split(':');
+                        warningHtml = `<p class="mb-2 font-bold text-red-950">${highlightMedicalTerms(parts[0].trim())}:</p>`;
+                        items = parts.slice(1).join(':').split(/, or |,|\n/);
+                    } else {
+                        warningHtml = `<p class="mb-2 font-bold text-red-950">Report immediately / return to ER if you experience any of the following symptoms:</p>`;
+                        items = plan.warningSigns.split(/, or |,|\n/);
+                    }
+                }
+
+                // Clean items array and build un-ordered list markers
+                const cleanItems = items.map(i => i.trim().replace(/^or\s+/i, '').replace(/\.$/, '')).filter(i => i.length > 0);
+                
+                if (cleanItems.length > 0) {
+                    warningHtml += `<ul class="list-disc pl-5 space-y-1.5 text-red-900 font-medium">`;
+                    cleanItems.forEach(item => {
+                        warningHtml += `<li>${highlightMedicalTerms(item)}</li>`;
+                    });
+                    warningHtml += `</ul>`;
+                } else {
+                    warningHtml = `<p class="whitespace-pre-line">${highlightMedicalTerms(plan.warningSigns)}</p>`;
+                }
+
+                grid.insertAdjacentHTML('beforeend', makeCard('5. Emergency Warning Signs / Return to ER Criteria', 'fas fa-triangle-exclamation', `<div class="p-4 bg-red-50 border border-red-100 rounded-lg text-red-900">${warningHtml}</div>`));
+            }
+
+            // 6. Patient Education
+            if (plan.patientEducation) {
+                grid.insertAdjacentHTML('beforeend', makeCard('6. Patient Education Framework', 'fas fa-graduation-cap', `<p class="whitespace-pre-line">${highlightMedicalTerms(plan.patientEducation)}</p>`));
+            }
+        }
+
+        function appendChatMessage(role, text, isPlaceholder = false) {
+            const container = document.getElementById('chat-container');
+            const wrapper = document.createElement('div');
+            wrapper.className = `flex w-full ${role === 'user' ? 'justify-end' : 'justify-start'}`;
+            if(isPlaceholder) wrapper.id = 'typing-placeholder';
+
+            const block = document.createElement('div');
+            block.className = `p-3 rounded-2xl max-w-[85%] text-xs shadow-sm leading-relaxed ${
+                role === 'user' ? 'bg-teal-600 text-white rounded-tr-none' : 'bg-gray-100 text-gray-800 rounded-tl-none markdown-body'
+            }`;
+
+            if(role === 'model' && !isPlaceholder) {
+                block.innerHTML = marked.parse(text);
+            } else {
+                if (isPlaceholder) { block.innerHTML = text; } else { block.innerText = text; }
+            }
+
+            wrapper.appendChild(block);
+            container.appendChild(wrapper);
+            container.scrollTop = container.scrollHeight;
+        }
+
+        function removeTypingPlaceholder() {
+            const placeholder = document.getElementById('typing-placeholder');
+            if(placeholder) placeholder.remove();
+        }
+
+        initializeApp();
+    </script>
+</body>
+</html>
